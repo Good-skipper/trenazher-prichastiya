@@ -10,6 +10,8 @@ from __future__ import annotations
 
 from datetime import datetime, timedelta
 
+import re
+
 import pandas as pd
 import streamlit as st
 
@@ -54,10 +56,20 @@ def go(stage: str) -> None:
     st.rerun()
 
 
-def clean_input(value: str, max_len: int) -> str:
-    """Обрезать, схлопнуть пробелы, убрать переводы строк, ограничить длину."""
-    cleaned = " ".join((value or "").split())
+def clean_name(value: str, max_len: int = 60) -> str:
+    """ФИ: только буквы (включая ё), пробелы и дефис; остальное удаляется."""
+    cleaned = re.sub(r"[^а-яёa-zA-ZА-ЯЁ\s-]", "", value or "")
+    cleaned = " ".join(cleaned.split())
     return cleaned[:max_len]
+
+
+def clean_grade(value: str) -> str | None:
+    """Класс: маска «1-2 цифры + опционально одна буква»; нормализация «7А» → «7а»."""
+    m = re.match(r"^\s*(\d{1,2})\s*[-–]?\s*([а-яёa-zА-ЯЁ])?\s*$", value or "")
+    if not m:
+        return None
+    digits, letter = m.group(1), m.group(2)
+    return digits + (letter.lower() if letter else "")
 
 
 def reset_attempt(mode: str) -> None:
@@ -204,10 +216,13 @@ def render_register() -> None:
         start_label = "Начать тренировку"
         mode_key = "train"
     if st.button(start_label, type="primary", use_container_width=True):
-        name_c = clean_input(name, 60)
-        grade_c = clean_input(grade, 10)
-        if not name_c or not grade_c:
-            st.error("Заполни фамилию с именем и класс.")
+        name_c = clean_name(name)
+        grade_c = clean_grade(grade)
+        if not name_c:
+            st.error("Заполни фамилию и имя (только буквы, пробелы и дефис).")
+            return
+        if grade_c is None:
+            st.error('Укажи класс цифрами и буквой, например "7а".')
             return
         st.session_state.student = {"name": name_c, "grade": grade_c}
         reset_attempt(mode_key)
