@@ -1,0 +1,422 @@
+# -*- coding: utf-8 -*-
+"""Тренажёр «Суффиксы -УЩ/-ЮЩ/-АЩ/-ЯЩ в причастиях» (7 класс).
+
+Этапы: теория → регистрация (ФИ + класс) → режим (тренировка/зачёт) → практика
+(спряжение → суффиксы → ЕГЭ-стиль) → результат. Результаты пишутся в Google Sheets
+(или локальный CSV). Пароль учителя — раздел статистики.
+"""
+
+from __future__ import annotations
+
+from datetime import datetime, timedelta
+
+import pandas as pd
+import streamlit as st
+
+import bank
+import sheets
+
+st.set_page_config(
+    page_title="Тренажёр: суффиксы причастий (7 класс)",
+    page_icon="✏️",
+    layout="centered",
+)
+
+# ------------------------------------------------------------------ состояние
+DEFAULTS = {
+    "stage": "theory",          # theory | register | quiz | result | admin
+    "mode": None,               # train | test
+    "student": None,            # {"name":…, "grade":…}
+    "quiz": None,
+    "q_index": 0,
+    "feedback": None,           # dict разбор последнего ответа
+    "answers": None,            # список результатов по вопросам
+    "start_ts": None,
+    "deadline": None,
+    "saved": False,
+    "time_up": False,
+}
+for key, value in DEFAULTS.items():
+    st.session_state.setdefault(key, value)
+
+
+def go(stage: str) -> None:
+    st.session_state.stage = stage
+    st.rerun()
+
+
+def reset_attempt(mode: str) -> None:
+    st.session_state.mode = mode
+    counts = bank.COUNTS_TEST if mode == "test" else bank.COUNTS_TRAIN
+    st.session_state.quiz = bank.build_quiz(counts)
+    st.session_state.q_index = 0
+    st.session_state.feedback = None
+    st.session_state.answers = []
+    st.session_state.saved = False
+    st.session_state.time_up = False
+    now = datetime.now()
+    st.session_state.start_ts = now
+    if mode == "test":
+        st.session_state.deadline = now + timedelta(minutes=bank.QUIET_TIME_MIN)
+    else:
+        st.session_state.deadline = None
+    st.session_state.stage = "quiz"
+    st.rerun()
+
+
+# ------------------------------------------------------------------ админ
+def admin_password() -> str | None:
+    try:
+        return st.secrets.get("admin_password")
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def render_admin() -> None:
+    st.title("📊 Статистика (учитель)")
+    pwd_ok = st.session_state.get("admin_ok", False)
+    if not pwd_ok:
+        expected = admin_password()
+        if not expected:
+            st.info("Пароль администратора не настроен. "
+                    "Задайте `admin_password` в разделе Secrets (см. README).")
+            return
+        pwd = st.text_input("Пароль администратора", type="password")
+        if st.button("Войти"):
+            if pwd == expected:
+                st.session_state.admin_ok = True
+                st.rerun()
+            else:
+                st.error("Неверный пароль.")
+        return
+
+    df, source = sheets.load_results()
+    st.caption(f"Источник данных: {source}. Попыток: {len(df)}.")
+    if df.empty:
+        st.info("Пока нет ни одной попытки.")
+        return
+
+    col1, col2 = st.columns(2)
+    grades = ["(все классы)"] + sorted(df["класс"].astype(str).unique())
+    modes = ["(все режимы)", "Зачёт", "Тренировка"]
+    grade = col1.selectbox("Класс", grades)
+    mode = col2.selectbox("Режим", modes)
+
+    view = df
+    if grade != "(все классы)":
+        view = view[view["класс"].astype(str) == grade]
+    if mode != "(все режимы)":
+        view = view[view["режим"].astype(str) == mode]
+
+    if view.empty:
+        st.info("Под фильтр ничего не попало.")
+        return
+
+    m1, m2, m3, m4 = st.columns(4)
+    m1.metric("Попыток", len(view))
+    m2.metric("Средний %", f"{view['процент'].mean():.0f}")
+    tests = view[view["режим"] == "Зачёт"]
+    m3.metric("Зачётов", len(tests))
+    m4.metric("Ср. отметка",
+              f"{tests['отметка'].astype(float).mean():.1f}" if not tests.empty else "—")
+
+    marks = tests["отметка"].value_counts().to_dict()
+    st.caption("Отметки за зачёт: " + ", ".join(
+        f"«{k}» — {marks.get(k, 0)}" for k in ["5", "4", "3", "2"]))
+
+    st.dataframe(
+        view.sort_values("дата_время", ascending=False),
+        use_container_width=True, hide_index=True,
+    )
+    csv_bytes = view.to_csv(index=False, encoding="utf-8-sig").encode("utf-8")
+    st.download_button("Скачать CSV", csv_bytes, "результаты_тренажёр.csv", "text/csv")
+
+    if st.button("Выйти из раздела учителя"):
+        st.session_state.admin_ok = False
+        st.rerun()
+
+
+# ------------------------------------------------------------------ теория
+def render_theory() -> None:
+    st.title("✏️ Тренажёр: суффиксы причастий")
+    st.markdown("**-УЩ- / -ЮЩ- / -АЩ- / -ЯЩ- · 7 класс**")
+    with st.expander("📖 Теория (обязательно прочитать)", expanded=True):
+        st.markdown(bank.THEORY_MARKDOWN, unsafe_allow_html=False)
+    st.write("Дальше: регистрация → практика по спряжению → практика по суффиксам → зачёт.")
+    if st.button("К заданиям →", type="primary", use_container_width=True):
+        go("register")
+
+
+# ------------------------------------------------------------------ регистрация
+def render_register() -> None:
+    st.title("👤 Регистрация")
+    name = st.text_input("Фамилия и имя", placeholder="Иванов Иван")
+    grade = st.text_input("Класс", placeholder="например, 7а")
+    st.write("**Выбери режим:**")
+    mode = st.radio(
+        "Режим",
+        ["Тренировка (без ограничений)", "Зачёт (одна попытка, таймер)"],
+        index=0, label_visibility="collapsed",
+    )
+    if mode.startswith("Зачёт"):
+        st.warning(f"Зачёт: {bank.COUNTS_TEST['b1'] + bank.COUNTS_TEST['b2'] + bank.COUNTS_TEST['b3']}"
+                   f" заданий, {bank.QUIET_TIME_MIN} минут, одна попытка. "
+                   "Результат пойдёт учителю с отметкой.")
+        start_label = "Начать зачёт"
+        mode_key = "test"
+    else:
+        st.info("Тренировка: столько попыток, сколько нужно; каждая пишется в журнал "
+                "с пометкой «Тренировка».")
+        start_label = "Начать тренировку"
+        mode_key = "train"
+    if st.button(start_label, type="primary", use_container_width=True):
+        if not name.strip() or not grade.strip():
+            st.error("Заполни фамилию с именем и класс.")
+            return
+        st.session_state.student = {"name": name.strip(), "grade": grade.strip()}
+        reset_attempt(mode_key)
+
+
+# ------------------------------------------------------------------ таймер
+def _timer_line() -> None:
+    if st.session_state.deadline is None:
+        return
+    remaining = st.session_state.deadline - datetime.now()
+    if remaining.total_seconds() <= 0:
+        if not st.session_state.time_up:
+            st.session_state.time_up = True
+            finish_attempt()
+        return
+    mm, ss = divmod(int(remaining.total_seconds()), 60)
+    st.markdown(f"⏱ **Осталось: {mm:02d}:{ss:02d}**")
+
+
+# ------------------------------------------------------------------ вопросы
+def render_question() -> None:
+    quiz = st.session_state.quiz
+    idx = st.session_state.q_index
+    q = quiz[idx]
+    total = len(quiz)
+
+    _timer_line()
+    st.progress((idx) / total, text=f"Задание {idx + 1} из {total}")
+    st.caption(f"Ученик: {st.session_state.student['name']} · "
+               f"класс {st.session_state.student['grade']}")
+
+    fb = st.session_state.feedback
+    if fb is None:
+        _render_ask(q)
+    else:
+        _render_feedback(fb)
+
+
+def _render_ask(q: dict) -> None:
+    kind = q["type"]
+    data = q["data"]
+
+    if kind == "b1":
+        st.subheader("1️⃣ Определи спряжение глагола")
+        st.markdown(f"## {data['word']}")
+        choice = st.radio(
+            "Спряжение", ["I спряжение", "II спряжение"],
+            label_visibility="collapsed", index=None,
+        )
+        if st.button("Ответить", type="primary", use_container_width=True):
+            if choice is None:
+                st.error("Выбери вариант.")
+                st.rerun()
+            given = choice.split()[0]
+            _record(q, given)
+
+    elif kind == "b2":
+        st.subheader("2️⃣ Вставь суффикс причастия")
+        st.markdown(f"## {data['prompt']}")
+        choice = st.radio(
+            "Пропущенная буква", ["У", "Ю", "А", "Я"],
+            label_visibility="collapsed", index=None, horizontal=True,
+        )
+        if st.button("Ответить", type="primary", use_container_width=True):
+            if choice is None:
+                st.error("Выбери букву.")
+                st.rerun()
+            _record(q, choice)
+
+    else:  # b3
+        st.subheader("3️⃣ Формат ЕГЭ: строки с одинаковой буквой")
+        st.markdown("Отметь строки, в которых **в обоих словах пропущена одна и та же буква**.")
+        picks = []
+        for i, row in enumerate(data["rows"], 1):
+            picks.append(st.checkbox(f"{i}) {row}"))
+        if st.button("Ответить", type="primary", use_container_width=True):
+            given = {i for i, p in enumerate(picks, 1) if p}
+            _record_b3(q, given)
+
+
+def _record(q: dict, given: str) -> None:
+    kind = q["type"]
+    data = q["data"]
+    if kind == "b1":
+        right = data["conj"]
+        expl = bank.b1_explain(data)
+    else:
+        right = data["letter"]
+        expl = bank.b2_explain(data)
+    st.session_state.answers.append({
+        "type": kind, "prompt": data["word"] if kind == "b1" else data["prompt"],
+        "given": given, "right": right, "ok": given == right,
+    })
+    st.session_state.feedback = {
+        "ok": given == right, "right": right, "expl": expl,
+    }
+    st.rerun()
+
+
+def _record_b3(q: dict, given: set[int]) -> None:
+    data = q["data"]
+    right_set = bank.b3_correct_set(data)
+    ok = given == right_set
+    st.session_state.answers.append({
+        "type": "b3", "prompt": f"Ряды: {', '.join(map(str, sorted(right_set)))} — верно",
+        "given": ", ".join(map(str, sorted(given))) or "ничего не отмечено",
+        "right": ", ".join(map(str, sorted(right_set))), "ok": ok,
+    })
+    st.session_state.feedback = {"ok": ok, "right_set": right_set, "expl": data["expl"]}
+    st.rerun()
+
+
+def _render_feedback(fb: dict) -> None:
+    if fb["ok"]:
+        st.success("✅ Верно!")
+    else:
+        st.error("❌ Неверно.")
+    if "right_set" in fb:
+        st.markdown("**Правильные строки: " + ", ".join(map(str, fb["right_set"])) + "**")
+        for i, line in enumerate(fb["expl"], 1):
+            st.markdown(f"{i}) {line}")
+    else:
+        st.markdown(fb["expl"])
+    label = "Завершить и показать результат →" \
+        if st.session_state.q_index == len(st.session_state.quiz) - 1 else "Следующее задание →"
+    if st.button(label, type="primary", use_container_width=True):
+        if st.session_state.q_index == len(st.session_state.quiz) - 1:
+            finish_attempt()
+        else:
+            st.session_state.q_index += 1
+            st.session_state.feedback = None
+            st.rerun()
+
+
+# ------------------------------------------------------------------ результат
+def finish_attempt() -> None:
+    answers = st.session_state.answers or []
+    total = len(st.session_state.quiz)
+    # неотвеченные (в т. ч. из-за таймера) — засчитаны как неверные
+    answered = len(answers)
+    for q in st.session_state.quiz[answered:]:
+        if q["type"] == "b3":
+            prompt = "не отвечено (ряды: " + ", ".join(map(str, q["data"]["answer"])) + ")"
+            st.session_state.answers.append({
+                "type": "b3", "prompt": prompt, "given": "—",
+                "right": ", ".join(map(str, q["data"]["answer"])), "ok": False,
+            })
+        elif q["type"] == "b1":
+            st.session_state.answers.append({
+                "type": "b1", "prompt": q["data"]["word"], "given": "—",
+                "right": q["data"]["conj"], "ok": False,
+            })
+        else:
+            st.session_state.answers.append({
+                "type": "b2", "prompt": q["data"]["prompt"], "given": "—",
+                "right": q["data"]["letter"], "ok": False,
+            })
+
+    score = sum(1 for a in st.session_state.answers if a["ok"])
+    pct = round(100 * score / total)
+    st.session_state.result = {
+        "score": score, "total": total, "pct": pct,
+        "mark": sheets.mark(pct) if st.session_state.mode == "test" else "—",
+    }
+    duration = (datetime.now() - st.session_state.start_ts).total_seconds() / 60
+    duration = min(duration, bank.QUIET_TIME_MIN + 1) if st.session_state.mode == "test" else duration
+
+    mistakes = "; ".join(
+        f"{a['prompt']}: дано «{a['given']}», верно «{a['right']}»"
+        for a in st.session_state.answers if not a["ok"]
+    ) or "нет ошибок"
+    row = {
+        "дата_время": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+        "фамилия_имя": st.session_state.student["name"],
+        "класс": st.session_state.student["grade"],
+        "режим": "Зачёт" if st.session_state.mode == "test" else "Тренировка",
+        "всего_баллов": score, "всего_макс": total, "процент": pct,
+        "отметка": st.session_state.result["mark"],
+        "длительность_мин": round(duration, 1),
+        "ошибки": mistakes,
+    }
+    for t, col_s, col_m in (("b1", "блок1_балл", "блок1_макс"),
+                            ("b2", "блок2_балл", "блок2_макс"),
+                            ("b3", "блок3_балл", "блок3_макс")):
+        part = [a for a in st.session_state.answers if a["type"] == t]
+        row[col_s] = sum(1 for a in part if a["ok"])
+        row[col_m] = len(part)
+    if not st.session_state.saved:
+        ok, msg = sheets.append_result(row)
+        st.session_state.saved = True
+        st.session_state.save_msg = ("✅ " if ok else "⚠️ ") + msg
+    st.session_state.stage = "result"
+    st.rerun()
+
+
+def render_result() -> None:
+    r = st.session_state.result
+    st.title("🏁 Результат")
+    if st.session_state.get("save_msg"):
+        st.caption(st.session_state.save_msg)
+    if st.session_state.time_up:
+        st.warning("⏱ Время вышло — неотвеченные задания засчитаны как неверные.")
+    c1, c2, c3 = st.columns(3)
+    c1.metric("Баллы", f"{r['score']} / {r['total']}")
+    c2.metric("Процент", f"{r['pct']}%")
+    title = "Отметка" if st.session_state.mode == "test" else "Режим"
+    c3.metric(title, r["mark"] if st.session_state.mode == "test"
+              else "тренировка")
+    if r["pct"] >= 90:
+        st.balloons()
+    st.write("**Шкала отметки:** ≥90% — «5», 70–89% — «4», 50–69% — «3», <50% — «2».")
+
+    wrong = [a for a in st.session_state.answers if not a["ok"]]
+    if wrong:
+        st.subheader("Разбор ошибок")
+        for a in wrong:
+            st.markdown(f"- **{a['prompt']}** — дано «{a['given']}», верно «{a['right']}»")
+    else:
+        st.success("Ошибок нет — отличная работа!")
+
+    c1, c2 = st.columns(2)
+    if c1.button("🔁 Ещё круг (тренировка)", use_container_width=True):
+        reset_attempt("train")
+    if c2.button("📖 К теории", use_container_width=True):
+        go("theory")
+
+
+# ------------------------------------------------------------------ роутер
+st.sidebar.markdown("### Тренажёр\n**Суффиксы причастий** (-УЩ/-ЮЩ/-АЩ/-ЯЩ) · 7 класс")
+if st.sidebar.button("Теория"):
+    go("theory")
+if st.sidebar.button("Пройти заново"):
+    go("register")
+st.sidebar.divider()
+if st.sidebar.button("🔐 Раздел учителя"):
+    go("admin")
+
+stage = st.session_state.stage
+if stage == "theory":
+    render_theory()
+elif stage == "register":
+    render_register()
+elif stage == "quiz":
+    render_question()
+elif stage == "result":
+    render_result()
+elif stage == "admin":
+    render_admin()
