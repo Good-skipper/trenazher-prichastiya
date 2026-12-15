@@ -3,7 +3,7 @@
 
 Этапы: теория → регистрация (ФИ + класс) → режим (тренировка/зачёт) → практика
 (спряжение → суффиксы → ЕГЭ-стиль) → результат. Результаты пишутся в Google Sheets
-(или локальный CSV). Пароль учителя — раздел статистики.
+(при сбое — очередь повтора + локальный CSV). Пароль учителя — раздел статистики.
 """
 
 from __future__ import annotations
@@ -33,11 +33,20 @@ DEFAULTS = {
     "answers": None,            # список результатов по вопросам
     "start_ts": None,
     "deadline": None,
-    "saved": False,
+    "saved": False,             # попытка успешно записана в журнал
+    "pending_row": None,        # неудачная запись — ждёт «Повторить отправку»
+    "save_msg": None,
     "time_up": False,
 }
 for key, value in DEFAULTS.items():
     st.session_state.setdefault(key, value)
+
+# ------------------------------------------------------------------ валидация банка
+_bank_problems = bank.validate_bank()
+if _bank_problems:
+    st.error("⚠️ Банк заданий повреждён — обратитесь к учителю.\n\n"
+             + "\n".join(f"- {p}" for p in _bank_problems[:6]))
+    st.stop()
 
 
 def go(stage: str) -> None:
@@ -45,7 +54,19 @@ def go(stage: str) -> None:
     st.rerun()
 
 
+def clean_input(value: str, max_len: int) -> str:
+    """Обрезать, схлопнуть пробелы, убрать переводы строк, ограничить длину."""
+    cleaned = " ".join((value or "").split())
+    return cleaned[:max_len]
+
+
 def reset_attempt(mode: str) -> None:
+    # неудавшаяся запись прошлой попытки — последний шанс отправки
+    if st.session_state.get("pending_row") is not None:
+        try:
+            sheets.append_result(st.session_state.pending_row)
+        except Exception:  # noqa: BLE001
+            pass
     st.session_state.mode = mode
     counts = bank.COUNTS_TEST if mode == "test" else bank.COUNTS_TRAIN
     st.session_state.quiz = bank.build_quiz(counts)
@@ -53,11 +74,14 @@ def reset_attempt(mode: str) -> None:
     st.session_state.feedback = None
     st.session_state.answers = []
     st.session_state.saved = False
+    st.session_state.pending_row = None
+    st.session_state.save_msg = None
+    st.session_state.result = None
     st.session_state.time_up = False
     now = datetime.now()
     st.session_state.start_ts = now
     if mode == "test":
-        st.session_state.deadline = now + timedelta(minutes=bank.QUIET_TIME_MIN)
+        st.session_state.deadline = now + timedelta(minutes=bank.QUIZ_TIME_MIN)
     else:
         st.session_state.deadline = None
     st.session_state.stage = "quiz"
@@ -81,6 +105,10 @@ def render_admin() -> None:
             st.info("Пароль администратора не настроен. "
                     "Задайте `admin_password` в разделе Secrets (см. README).")
             return
+        if expected == "СМЕНИТЕ_МЕНЯ":
+            st.error("Пароль не установлен: в Secrets остался плейсхолдер «СМЕНИТЕ_МЕНЯ».\n\n"
+                     "Задайте свой пароль: Settings → Secrets → строка `admin_password`.")
+            return
         pwd = st.text_input("Пароль администратора", type="password")
         if st.button("Войти"):
             if pwd == expected:
@@ -91,6 +119,9 @@ def render_admin() -> None:
         return
 
     df, source = sheets.load_results()
+    if source.startswith("⚠️"):
+        st.warning(source)
+        return
     st.caption(f"Источник данных: {source}. Попыток: {len(df)}.")
     if df.empty:
         st.info("Пока нет ни одной попытки.")
@@ -117,8 +148,10 @@ def render_admin() -> None:
     m2.metric("Средний %", f"{view['процент'].mean():.0f}")
     tests = view[view["режим"] == "Зачёт"]
     m3.metric("Зачётов", len(tests))
+    test_marks = pd.to_numeric(tests["отметка"], errors="coerce") if not tests.empty else None
     m4.metric("Ср. отметка",
-              f"{tests['отметка'].astype(float).mean():.1f}" if not tests.empty else "—")
+              f"{test_marks.mean():.1f}" if test_marks is not None and test_marks.notna().any()
+              else "—")
 
     marks = tests["отметка"].value_counts().to_dict()
     st.caption("Отметки за зачёт: " + ", ".join(
@@ -128,7 +161,7 @@ def render_admin() -> None:
         view.sort_values("дата_время", ascending=False),
         use_container_width=True, hide_index=True,
     )
-    csv_bytes = view.to_csv(index=False, encoding="utf-8-sig").encode("utf-8")
+    csv_bytes = view.to_csv(index=False).encode("utf-8-sig")
     st.download_button("Скачать CSV", csv_bytes, "результаты_тренажёр.csv", "text/csv")
 
     if st.button("Выйти из раздела учителя"):
@@ -150,8 +183,8 @@ def render_theory() -> None:
 # ------------------------------------------------------------------ регистрация
 def render_register() -> None:
     st.title("👤 Регистрация")
-    name = st.text_input("Фамилия и имя", placeholder="Иванов Иван")
-    grade = st.text_input("Класс", placeholder="например, 7а")
+    name = st.text_input("Фамилия и имя", placeholder="Иванов Иван", max_chars=60)
+    grade = st.text_input("Класс", placeholder="например, 7а", max_chars=10)
     st.write("**Выбери режим:**")
     mode = st.radio(
         "Режим",
@@ -160,8 +193,9 @@ def render_register() -> None:
     )
     if mode.startswith("Зачёт"):
         st.warning(f"Зачёт: {bank.COUNTS_TEST['b1'] + bank.COUNTS_TEST['b2'] + bank.COUNTS_TEST['b3']}"
-                   f" заданий, {bank.QUIET_TIME_MIN} минут, одна попытка. "
-                   "Результат пойдёт учителю с отметкой.")
+                   f" заданий, {bank.QUIZ_TIME_MIN} минут, одна попытка. "
+                   "Результат пойдёт учителю с отметкой. "
+                   "**Не обновляйте страницу (F5) — попытка сбросится.**")
         start_label = "Начать зачёт"
         mode_key = "test"
     else:
@@ -170,22 +204,38 @@ def render_register() -> None:
         start_label = "Начать тренировку"
         mode_key = "train"
     if st.button(start_label, type="primary", use_container_width=True):
-        if not name.strip() or not grade.strip():
+        name_c = clean_input(name, 60)
+        grade_c = clean_input(grade, 10)
+        if not name_c or not grade_c:
             st.error("Заполни фамилию с именем и класс.")
             return
-        st.session_state.student = {"name": name.strip(), "grade": grade.strip()}
+        st.session_state.student = {"name": name_c, "grade": grade_c}
         reset_attempt(mode_key)
 
 
 # ------------------------------------------------------------------ таймер
 def _timer_line() -> None:
-    if st.session_state.deadline is None:
+    """Проверка дедлайна на каждом полном перерендере (в зачёте)."""
+    if st.session_state.deadline is None or st.session_state.stage != "quiz":
         return
     remaining = st.session_state.deadline - datetime.now()
     if remaining.total_seconds() <= 0:
-        if not st.session_state.time_up:
-            st.session_state.time_up = True
-            finish_attempt()
+        st.session_state.time_up = True
+        finish_attempt()
+
+
+@st.fragment(run_every="1s")
+def _timer_fragment() -> None:
+    """Живой отсчёт под прогресс-баром (обновляется каждую секунду)."""
+    if st.session_state.deadline is None or st.session_state.time_up:
+        return
+    remaining = st.session_state.deadline - datetime.now()
+    if remaining.total_seconds() <= 0:
+        st.session_state.time_up = True
+        try:
+            st.rerun(scope="app")   # полный перерендер → _timer_line завершит попытку
+        except TypeError:
+            pass                    # старая версия API — завершение при следующем клике
         return
     mm, ss = divmod(int(remaining.total_seconds()), 60)
     st.markdown(f"⏱ **Осталось: {mm:02d}:{ss:02d}**")
@@ -198,8 +248,19 @@ def render_question() -> None:
     q = quiz[idx]
     total = len(quiz)
 
+    # №6: запрет выделения/копирования текста заданий (скриншоты не блокируются)
+    st.markdown("""<style>
+[data-testid="stAppViewContainer"] * {
+    -webkit-user-select: none !important;
+    user-select: none !important;
+}
+</style>""", unsafe_allow_html=True)
+
     _timer_line()
     st.progress((idx) / total, text=f"Задание {idx + 1} из {total}")
+    _timer_fragment()
+    if st.session_state.mode == "test":
+        st.caption("Не обновляйте страницу — попытка сбросится.")
     st.caption(f"Ученик: {st.session_state.student['name']} · "
                f"класс {st.session_state.student['grade']}")
 
@@ -224,9 +285,8 @@ def _render_ask(q: dict) -> None:
         if st.button("Ответить", type="primary", use_container_width=True):
             if choice is None:
                 st.error("Выбери вариант.")
-                st.rerun()
-            given = choice.split()[0]
-            _record(q, given)
+            else:
+                _record(q, choice.split()[0])
 
     elif kind == "b2":
         st.subheader("2️⃣ Вставь суффикс причастия")
@@ -238,8 +298,8 @@ def _render_ask(q: dict) -> None:
         if st.button("Ответить", type="primary", use_container_width=True):
             if choice is None:
                 st.error("Выбери букву.")
-                st.rerun()
-            _record(q, choice)
+            else:
+                _record(q, choice)
 
     else:  # b3
         st.subheader("3️⃣ Формат ЕГЭ: строки с одинаковой буквой")
@@ -337,7 +397,7 @@ def finish_attempt() -> None:
         "mark": sheets.mark(pct) if st.session_state.mode == "test" else "—",
     }
     duration = (datetime.now() - st.session_state.start_ts).total_seconds() / 60
-    duration = min(duration, bank.QUIET_TIME_MIN + 1) if st.session_state.mode == "test" else duration
+    duration = min(duration, bank.QUIZ_TIME_MIN + 1) if st.session_state.mode == "test" else duration
 
     mistakes = "; ".join(
         f"{a['prompt']}: дано «{a['given']}», верно «{a['right']}»"
@@ -359,19 +419,45 @@ def finish_attempt() -> None:
         part = [a for a in st.session_state.answers if a["type"] == t]
         row[col_s] = sum(1 for a in part if a["ok"])
         row[col_m] = len(part)
+
     if not st.session_state.saved:
         ok, msg = sheets.append_result(row)
-        st.session_state.saved = True
-        st.session_state.save_msg = ("✅ " if ok else "⚠️ ") + msg
+        if ok:
+            st.session_state.saved = True
+            st.session_state.pending_row = None
+            st.session_state.save_msg = "✅ " + msg
+        else:
+            st.session_state.pending_row = row
+            st.session_state.save_msg = "⚠️ " + msg
+
     st.session_state.stage = "result"
     st.rerun()
 
 
 def render_result() -> None:
-    r = st.session_state.result
+    r = st.session_state.get("result")
     st.title("🏁 Результат")
-    if st.session_state.get("save_msg"):
+    if not r:
+        st.error("Результат не найден — начните попытку заново.")
+        if st.button("К регистрации", type="primary"):
+            go("register")
+        return
+
+    if st.session_state.get("pending_row") is not None:
+        st.warning("⚠️ Результат **ещё не записан** в Google-таблицу!\n\n"
+                   + (st.session_state.save_msg or ""))
+        if st.button("↻ Повторить отправку", type="primary"):
+            ok, msg = sheets.append_result(st.session_state.pending_row)
+            if ok:
+                st.session_state.saved = True
+                st.session_state.pending_row = None
+                st.session_state.save_msg = "✅ " + msg
+            else:
+                st.session_state.save_msg = "⚠️ " + msg
+            st.rerun()
+    elif st.session_state.get("save_msg"):
         st.caption(st.session_state.save_msg)
+
     if st.session_state.time_up:
         st.warning("⏱ Время вышло — неотвеченные задания засчитаны как неверные.")
     c1, c2, c3 = st.columns(3)
@@ -401,13 +487,16 @@ def render_result() -> None:
 
 # ------------------------------------------------------------------ роутер
 st.sidebar.markdown("### Тренажёр\n**Суффиксы причастий** (-УЩ/-ЮЩ/-АЩ/-ЯЩ) · 7 класс")
-if st.sidebar.button("Теория"):
-    go("theory")
-if st.sidebar.button("Пройти заново"):
-    go("register")
-st.sidebar.divider()
-if st.sidebar.button("🔐 Раздел учителя"):
-    go("admin")
+if st.session_state.stage == "quiz":
+    st.sidebar.caption("🔒 Идёт попытка.\nНавигация скрыта до её завершения.")
+else:
+    if st.sidebar.button("Теория"):
+        go("theory")
+    if st.sidebar.button("Пройти заново"):
+        go("register")
+    st.sidebar.divider()
+    if st.sidebar.button("🔐 Раздел учителя"):
+        go("admin")
 
 stage = st.session_state.stage
 if stage == "theory":
