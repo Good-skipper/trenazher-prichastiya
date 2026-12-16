@@ -1,9 +1,12 @@
 # -*- coding: utf-8 -*-
-"""HTML/CSS-поздравление на экране результата (только зачёт).
+"""HTML/CSS-поздравление на экране результата (зачёт и тренировка).
 
-Чистая функция ``html(mark)`` возвращает строку для st.markdown(unsafe_allow_html=True):
-«5» — крупная цифра и много шариков, «4» — меньше шариков, «3» — дождик,
-«2» — плачущий смайлик. Уважается prefers-reduced-motion.
+Чистая функция ``html(mark)`` — для зачёта: «5» — крупная цифра и много шариков,
+«4» — меньше шариков, «3» — дождик, «2» — плачущий смайлик.
+``html_training(pct)`` — для тренировки: крупный процент, без отметки и без
+отрицательных эмоций: ≥90 % — шарики и «Отлично!», 70–89 % — меньше шариков
+и «Хорошо!», 50–69 % — дождик и «Неплохо, продолжай!», <50 % — нейтральное
+«Попробуй ещё раз — разбор ниже». Уважается prefers-reduced-motion.
 """
 
 _CSS = """
@@ -31,6 +34,15 @@ _CSS = """
 .ce-center { position: absolute; inset: 0; display: flex; align-items: center;
   justify-content: center; }
 .ce-row { gap: 3vw; }
+.ce-col { display: flex; flex-direction: column; align-items: center; gap: 2px;
+  position: relative; z-index: 2; max-width: 92%; }
+.ce-pct { font-size: clamp(60px, 19vw, 108px); }
+.ce-cap { font-size: clamp(17px, 4.4vw, 25px); font-weight: 700; line-height: 1.15;
+  text-align: center; margin-top: 2px; }
+.ce-cap-gold { color: #c9720f; }
+.ce-cap-green { color: #2e7526; }
+.ce-cap-blue { color: #2a5aa0; }
+.ce-cap-grey { color: #5b6672; }
 .ce-digit { position: relative; z-index: 2; font-size: clamp(84px, 26vw, 138px); font-weight: 800; line-height: 1;
   font-family: "Segoe UI", "Trebuchet MS", sans-serif;
   animation: ce-pop .9s cubic-bezier(.2, 1.4, .4, 1); }
@@ -47,11 +59,12 @@ _CSS = """
   position: relative; animation: ce-wobble 2.4s ease-in-out infinite; }
 .ce-tear { position: absolute; font-size: 20px; animation: ce-fall 2.4s linear infinite; }
 @media (prefers-reduced-motion: reduce) {
-  .ce-digit, .ce-item, .ce-face, .ce-tear { animation: none !important; }
+  .ce-digit, .ce-item, .ce-face, .ce-tear, .ce-pct { animation: none !important; }
 }
 @media (max-width: 400px) {
   .ce-row { flex-direction: column; gap: 0; }
   .ce-wrap { height: 270px; }
+  .ce-col { max-width: 96%; }
 }
 </style>
 """
@@ -111,3 +124,21 @@ def html(mark: str) -> str:
         return ""
     return (f'{_CSS}<div class="ce-wrap"><div class="ce-center ce-row">'
             f'{scene}</div></div>')
+
+
+def html_training(pct: int) -> str:
+    """Собрать HTML-празднование для тренировки по проценту (без отметки)."""
+    pct = max(0, min(100, int(pct)))
+    if pct >= 90:
+        color, cap_cls, cap, scene = "ce-gold", "ce-cap-gold", "Отлично!", _balloons(16)
+    elif pct >= 70:
+        color, cap_cls, cap, scene = "ce-green", "ce-cap-green", "Хорошо!", _balloons(7)
+    elif pct >= 50:
+        color, cap_cls, cap, scene = "ce-blue", "ce-cap-blue", "Неплохо, продолжай!", _rain()
+    else:
+        color, cap_cls, cap, scene = ("ce-grey", "ce-cap-grey",
+                                      "Попробуй ещё раз — разбор ниже", "")
+    center = (f'<div class="ce-col"><span class="ce-digit ce-pct {color}">{pct}%</span>'
+              f'<span class="ce-cap {cap_cls}">{cap}</span></div>')
+    return (f'{_CSS}<div class="ce-wrap"><div class="ce-center">'
+            f'{center}{scene}</div></div>')

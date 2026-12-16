@@ -484,6 +484,8 @@ def render_result() -> None:
               else "тренировка")
     if st.session_state.mode == "test":
         st.markdown(celebrate.html(r["mark"]), unsafe_allow_html=True)
+    else:
+        st.markdown(celebrate.html_training(int(r["pct"])), unsafe_allow_html=True)
     st.write("**Шкала отметки:** ≥90% — «5», 70–89% — «4», 50–69% — «3», <50% — «2».")
 
     wrong = [a for a in st.session_state.answers if not a["ok"]]
