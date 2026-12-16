@@ -3,8 +3,8 @@
 
 Источник: Решу ЕГЭ, тема 350 (https://rus-ege.sdamgia.ru/test?theme=350), 102 задания,
 сверено по пояснениям сайта. «авт.» — задания составлены автором.
-Данные идентичны файлу вычитки:
-«русский язык_7кл_Тренажёр Суффиксы причастий (банк заданий)_2026-12-15.md».
+Данные соответствуют файлам вычитки «(банк заданий)» и «(пополнение банка
+и блок 3)» (2026-12-15) в папке «Учительская/Тренажёры/».
 """
 
 # ---------------------------------------------------------------------------
@@ -606,35 +606,39 @@ def build_block3(rng, n_tasks: int = 3, rows_per: int = 5) -> list[dict]:
     """Динамическая сборка заданий ЕГЭ-формата из пула строк (замечания №3, №4).
 
     Каждое задание: 5 строк, баланс 2-3 «одна и та же буква» + остальные «разные».
+    Пул расходуется без возврата: строки не повторяются ни внутри задания,
+    ни между заданиями одной попытки (замечание «повторяющиеся задания»).
     """
     same = [q for q in POOL3 if q["same"]]
     diff = [q for q in POOL3 if not q["same"]]
     rng.shuffle(same)
     rng.shuffle(diff)
+    need_total = n_tasks * rows_per
+    if need_total > len(POOL3):
+        raise ValueError(f"Пул блока 3 мал: нужно {need_total} строк, есть {len(POOL3)}")
+
+    used: set[str] = set()
+
+    def take(pool: list[dict], k: int) -> list[dict]:
+        picked = []
+        while pool and len(picked) < k:
+            q = pool.pop()
+            phrases = {p.strip().lower() for p in q["text"].split(",")}
+            if phrases & used:      # слово уже встречалось в этой попытке
+                continue
+            used.update(phrases)
+            picked.append(q)
+        return picked
+
     out = []
     for _ in range(n_tasks):
-        want_same = rng.choice([2, 3])
-        want_same = min(want_same, len(same), rows_per)
-        need = {"same": want_same, "diff": rows_per - want_same}
-        used, picked = set(), []
-        pools = {"same": same, "diff": diff}
-        for kind in ("same", "diff"):
-            for q in pools[kind]:
-                if need[kind] <= 0:
-                    break
-                phrases = tuple(p.strip().lower() for p in q["text"].split(","))
-                if used & set(phrases):
-                    continue   # не повторять слово внутри одного задания
-                picked.append(q)
-                used.update(phrases)
-                need[kind] -= 1
+        want_same = min(rng.choice([2, 3]), rows_per)
+        picked = take(same, want_same) + take(diff, rows_per - want_same)
         while len(picked) < rows_per:
-            q = rng.choice(POOL3)
-            phrases = tuple(p.strip().lower() for p in q["text"].split(","))
-            if used & set(phrases):
-                continue
-            picked.append(q)
-            used.update(phrases)
+            extra = take(same, 1) or take(diff, 1)
+            if not extra:
+                raise ValueError("Пул блока 3 исчерпан — расширьте POOL3")
+            picked += extra
         rng.shuffle(picked)
         rows, answer, expl = [], [], []
         for i, q in enumerate(picked, 1):
@@ -657,6 +661,8 @@ COUNTS_TEST = {"b1": 5, "b2": 6, "b3": 3}      # зачёт: 14 заданий (
 COUNTS_TRAIN = {"b1": 5, "b2": 6, "b3": 3}     # тренировка за один круг (тот же состав)
 
 SUFFIX_WORD = {"У": "УЩ", "Ю": "ЮЩ", "А": "АЩ", "Я": "ЯЩ"}
+
+RASP_VERBS = {"хотеть", "бежать", "есть", "дать"}  # разноспрягаемые/особые — вне выбора I/II
 
 THEORY_MARKDOWN = """
 ## Правило
@@ -698,6 +704,16 @@ THEORY_MARKDOWN = """
 > **брить, стелить** (а также бриться, стелиться, постелить, застелить, расстелить, перестелить)
 
 → суффикс **-ЮЩ-**: бреющий, стелющий, стелющийся.
+
+### Разноспрягаемые и особоспрягаемые глаголы
+
+- **Разноспрягаемые — хотеть, бежать**: в разных формах имеют окончания то I, то II
+  спряжения (*хоч**у**, но хоч**ешь**; бег**у**, но беж**ишь**). Поэтому в блоке
+  «Определи спряжение» они не встречаются: для них нет одного верного ответа I/II.
+- **Особоспрягаемые — есть, дать** (и производные: *съесть, отдать*): образуют личные
+  формы по особому образцу (*ем, ешь, ест; дам, дашь, даст*), тоже вне двух спряжений.
+- Причастия настоящего времени от них редки и подчиняются основе: *бег-ут* → **бегущий**;
+  *дава-ть* → **дающий**. В школьной практике такие формы почти не встречаются.
 
 **Особые причастия (запомнить):**
 
@@ -776,6 +792,9 @@ def validate_bank() -> list[str]:
             problems.append(f"BLOCK1 «{q.get('word')}»: неверное спряжение {q.get('conj')!r}")
         if not q.get("comment"):
             problems.append(f"BLOCK1 «{q.get('word')}»: нет комментария")
+        if q.get("word", "").strip().lower() in RASP_VERBS:
+            problems.append(f"BLOCK1 «{q.get('word')}»: разноспрягаемый/особый глагол — "
+                            "нет однозначного ответа I/II (см. теорию)")
 
     prompts = [q.get("prompt", "") for q in BLOCK2]
     if any("…" not in pr for pr in prompts):
@@ -802,6 +821,14 @@ def validate_bank() -> list[str]:
     same_n = sum(1 for q in POOL3 if q.get("same"))
     if same_n < 6 or len(POOL3) - same_n < 6:
         problems.append(f"POOL3: мало строк для баланса (одинаковых {same_n}, разных {len(POOL3) - same_n})")
+
+    try:
+        probe = build_block3(random.Random(0), n_tasks=3, rows_per=5)
+        all_rows = [row for task in probe for row in task["rows"]]
+        if len(all_rows) != len(set(all_rows)):
+            problems.append("build_block3: строки повторяются внутри попытки")
+    except Exception as exc:  # noqa: BLE001 — валидатор должен сообщить, а не упасть
+        problems.append(f"build_block3: ошибка сборки: {exc}")
 
     if not THEORY_MARKDOWN.strip():
         problems.append("THEORY_MARKDOWN пуст")

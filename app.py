@@ -16,6 +16,7 @@ import pandas as pd
 import streamlit as st
 
 import bank
+import celebrate
 import sheets
 
 st.set_page_config(
@@ -481,8 +482,8 @@ def render_result() -> None:
     title = "Отметка" if st.session_state.mode == "test" else "Режим"
     c3.metric(title, r["mark"] if st.session_state.mode == "test"
               else "тренировка")
-    if r["pct"] >= 90:
-        st.balloons()
+    if st.session_state.mode == "test":
+        st.markdown(celebrate.html(r["mark"]), unsafe_allow_html=True)
     st.write("**Шкала отметки:** ≥90% — «5», 70–89% — «4», 50–69% — «3», <50% — «2».")
 
     wrong = [a for a in st.session_state.answers if not a["ok"]]
