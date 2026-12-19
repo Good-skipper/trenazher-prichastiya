@@ -64,6 +64,16 @@ def _message(exc: Exception) -> str:
     return detail[:140]
 
 
+def _ensure_space(ws) -> None:
+    """Расширить лист, если до края осталось меньше 100 строк."""
+    try:
+        used = len(ws.col_values(1))
+        if ws.row_count - used < 100:
+            ws.add_rows(500)
+    except Exception:  # noqa: BLE001 — не мешаем основной записи
+        pass
+
+
 def append_result(row: dict) -> tuple[bool, str]:
     """Записать попытку. Возвращает (в_google_sheets, сообщение)."""
     values = [row.get(c, "") for c in RESULT_COLUMNS]
@@ -71,6 +81,7 @@ def append_result(row: dict) -> tuple[bool, str]:
     for _ in range(2):
         try:
             ws = _worksheet()
+            _ensure_space(ws)
             ws.append_row(values, value_input_option="USER_ENTERED")
             return True, "Результат сохранён в Google-таблицу."
         except Exception as exc:  # noqa: BLE001

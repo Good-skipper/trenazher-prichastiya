@@ -40,6 +40,8 @@ DEFAULTS = {
     "pending_row": None,        # неудачная запись — ждёт «Повторить отправку»
     "save_msg": None,
     "time_up": False,
+    "pwd_fails": 0,
+    "pwd_lock_until": None,
 }
 for key, value in DEFAULTS.items():
     st.session_state.setdefault(key, value)
@@ -71,6 +73,26 @@ def clean_grade(value: str) -> str | None:
         return None
     digits, letter = m.group(1), m.group(2)
     return digits + (letter.lower() if letter else "")
+
+
+def attempt_guard(active: bool) -> None:
+    """Диалог браузера при обновлении/закрытии страницы во время попытки.
+
+    Скрипт регистрирует обработчик beforeunload в окне приложения один раз;
+    на каждом перерендере выставляется флаг: диалог показывается, только пока
+    идёт попытка (F5 в зачёте/тренировке — с подтверждением, на остальных
+    экранах — без). Не гарантируется в отдельных мобильных браузерах.
+    """
+    flag = "true" if active else "false"
+    st.html(
+        "<script>(function(){var w=(window.parent===window)?window:window.parent;"
+        "if(!w)w=window;"
+        "if(!w.__buInstalled){w.__buInstalled=true;"
+        "w.addEventListener('beforeunload',function(e){"
+        "if(w.__attemptActive){e.preventDefault();e.returnValue='';}});}"
+        f"w.__attemptActive={flag};}})();</script>",
+        unsafe_allow_javascript=True,
+    )
 
 
 def reset_attempt(mode: str) -> None:
@@ -122,13 +144,31 @@ def render_admin() -> None:
             st.error("Пароль не установлен: в Secrets остался плейсхолдер «СМЕНИТЕ_МЕНЯ».\n\n"
                      "Задайте свой пароль: Settings → Secrets → строка `admin_password`.")
             return
+        lock_until = st.session_state.get("pwd_lock_until")
+        if lock_until is not None and datetime.now() < lock_until:
+            left_ms = max(int((lock_until - datetime.now()).total_seconds() * 1000), 800)
+            st.error(f"Слишком много неверных попыток. Подождите "
+                     f"{left_ms // 1000 + 1} с — страница перезагрузится сама, "
+                     "затем снова откройте раздел учителя.")
+            st.html(f"<script>setTimeout(function(){{"
+                    f"(window.parent===window?window:window.parent).location.reload();"
+                    f"}}, {left_ms});</script>",
+                    unsafe_allow_javascript=True)
+            return
         pwd = st.text_input("Пароль администратора", type="password")
         if st.button("Войти"):
             if pwd == expected:
                 st.session_state.admin_ok = True
+                st.session_state.pwd_fails = 0
+                st.session_state.pwd_lock_until = None
                 st.rerun()
             else:
-                st.error("Неверный пароль.")
+                st.session_state.pwd_fails = st.session_state.get("pwd_fails", 0) + 1
+                if st.session_state.pwd_fails >= 5:
+                    st.session_state.pwd_lock_until = datetime.now() + timedelta(seconds=30)
+                    st.rerun()  # сразу показать экран блокировки с обратным отсчётом
+                else:
+                    st.error(f"Неверный пароль (попытка {st.session_state.pwd_fails} из 5).")
         return
 
     df, source = sheets.load_results()
@@ -197,6 +237,10 @@ def render_theory() -> None:
 def render_register() -> None:
     st.title("👤 Регистрация")
     name = st.text_input("Фамилия и имя", placeholder="Иванов Иван", max_chars=60)
+    _words = [w for w in (name or "").split() if w]
+    if name and (len(_words) < 2 or any(len(w.strip("-")) < 2 for w in _words)):
+        st.caption("Укажите фамилию и имя полностью — например, «Иванов Иван». "
+                   "Так учитель найдёт вас в журнале.")
     grade = st.text_input("Класс", placeholder="например, 7а", max_chars=10)
     st.write("**Выбери режим:**")
     mode = st.radio(
@@ -517,6 +561,7 @@ else:
         go("admin")
 
 stage = st.session_state.stage
+attempt_guard(stage == "quiz")
 if stage == "theory":
     render_theory()
 elif stage == "register":
