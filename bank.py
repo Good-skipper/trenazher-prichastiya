@@ -891,3 +891,73 @@ def validate_bank() -> list[str]:
         problems.append("THEORY_MARKDOWN пуст")
 
     return problems
+
+
+# ---------------------------------------------------------------------------
+# Журнал (схема вкладки) и приёмочные тесты (selftest)
+# ---------------------------------------------------------------------------
+
+# размер попытки: 5 спряжений + 6 суффиксов + 3 ЕГЭ = 14
+QUIZ_SIZE = COUNTS_TEST["b1"] + COUNTS_TEST["b2"] + COUNTS_TEST["b3"]
+
+WORKSHEET_DEFAULT = "результаты"       # вкладка тренажёра в общей таблице
+CSV_NAME = "результаты_тренажёр.csv"
+
+# старая схема вкладки (до перехода на ядро) — для автомиграции заголовка
+LEGACY_HEADER = [
+    "дата_время", "фамилия_имя", "класс", "режим",
+    "блок1_балл", "блок1_макс", "блок2_балл", "блок2_макс",
+    "блок3_балл", "блок3_макс", "всего_баллов", "всего_макс",
+    "процент", "отметка", "длительность_мин", "ошибки",
+]
+
+JOURNAL_COLUMNS = LEGACY_HEADER + ["id_попытки"]
+
+JOURNAL_NUMERIC = [
+    "блок1_балл", "блок2_балл", "блок3_балл", "всего_баллов",
+    "всего_макс", "процент",
+]
+
+
+def build_quiz_for(mode: str) -> list[dict]:
+    """Попытка под режим: «test» — зачётные объёмы блоков, «train» — тренировочные."""
+    return build_quiz(COUNTS_TEST if mode == "test" else COUNTS_TRAIN)
+
+
+def task_signature(task: dict) -> str:
+    """Уникальный ключ задания (для проверки повторов в сборках selftest)."""
+    kind, data = task["type"], task["data"]
+    if kind == "b1":
+        return "b1|" + data["word"]
+    if kind == "b2":
+        return "b2|" + data["prompt"]
+    return "b3|" + "|".join(data["rows"])
+
+
+def selftest_extra() -> list[str]:
+    """Специфичные приёмочные тесты: состав попытки, повторы, согласованность блока 3."""
+    problems: list[str] = []
+    for mode, counts in (("test", COUNTS_TEST), ("train", COUNTS_TRAIN)):
+        qz = build_quiz_for(mode)
+        if len(qz) != QUIZ_SIZE:
+            problems.append(f"build_quiz_for({mode}): размер {len(qz)} != {QUIZ_SIZE}")
+        types = {}
+        for x in qz:
+            types[x["type"]] = types.get(x["type"], 0) + 1
+        if types != {"b1": counts["b1"], "b2": counts["b2"], "b3": counts["b3"]}:
+            problems.append(f"build_quiz_for({mode}): состав блоков {types} != {counts}")
+    dup = 0
+    for _ in range(300):
+        qz = build_quiz_for("test")
+        sigs = [task_signature(x) for x in qz]
+        if len(sigs) != len(set(sigs)):
+            dup += 1
+    if dup:
+        problems.append(f"повторы заданий в попытке: {dup} из 300 сборок")
+    for s in range(50):
+        qz = build_quiz_for("test")
+        for x in qz:
+            if x["type"] == "b3" and b3_correct_set(x["data"]) != set(x["data"]["answer"]):
+                problems.append("b3_correct_set не совпал с answer")
+                break
+    return problems
