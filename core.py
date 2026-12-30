@@ -43,7 +43,7 @@ from uuid import uuid4
 import pandas as pd
 import streamlit as st
 
-CORE_VERSION = "1.0"
+CORE_VERSION = "1.1"
 
 # Часовой пояс журнала: сервер Streamlit Cloud работает в UTC,
 # попытки датируем по московскому времени (таймеры попытки — серверные).
@@ -723,6 +723,34 @@ def quiz_screen(cfg: dict, ask_fn, feedback_fn, finish_fn) -> None:
         ask_fn(q)
     else:
         feedback_fn(fb)
+
+
+def render_feedback(fb: dict, finish_fn) -> None:
+    """Единый экран разбора ответа для всех тренажёров.
+
+    Шаблон: верно/неверно → «Ваш ответ» (экранированный ввод ученика) →
+    «Верный ответ» (ровно один раз) → необязательные доп. строки (варианты
+    с отметками, «Исходное: …») → необязательное пояснение-подсказка →
+    кнопка перехода.
+
+    Поля fb (markdown собирает приложение; ввод ученика — через md_escape):
+        ok            — ответ верен
+        given_md      — «Ваш ответ» (обязателен)
+        right_md      — «Верный ответ» (обязателен)
+        extra_md      — список доп. markdown-строк (опционально)
+        expl_md       — пояснение-подсказка (опционально)
+    """
+    if fb["ok"]:
+        st.success("✅ Верно!")
+    else:
+        st.error("❌ Неверно.")
+    st.markdown(f"**Ваш ответ:** {fb['given_md']}")
+    st.markdown(f"**Верный ответ:** {fb['right_md']}")
+    for line in fb.get("extra_md") or []:
+        st.markdown(line, unsafe_allow_html=True)
+    if fb.get("expl_md"):
+        st.markdown(fb["expl_md"], unsafe_allow_html=True)
+    next_button(finish_fn)
 
 
 def next_button(finish_fn) -> None:

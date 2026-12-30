@@ -155,7 +155,10 @@ def _record(q: dict, given: str) -> None:
         "given": given, "right": right, "ok": given == right,
     })
     st.session_state.feedback = {
-        "ok": given == right, "right": right, "expl": expl,
+        "ok": given == right,
+        "given_md": f"«{given}»",
+        "right_md": f"«{right}»",
+        "expl_md": expl,
     }
     st.rerun()
 
@@ -169,26 +172,21 @@ def _record_b3(q: dict, given: set) -> None:
         "given": ", ".join(map(str, sorted(given))) or "ничего не отмечено",
         "right": ", ".join(map(str, sorted(right_set))), "ok": ok,
     })
-    st.session_state.feedback = {"ok": ok, "right_set": right_set, "expl": data["expl"]}
+    st.session_state.feedback = {
+        "ok": ok,
+        "given_md": f"«{', '.join(map(str, sorted(given))) or 'ничего не отмечено'}»",
+        "right_md": f"«{', '.join(map(str, sorted(right_set)))}»",
+        "extra_md": [f"{i}) {line}" for i, line in enumerate(data["expl"], 1)],
+    }
     st.rerun()
 
 
-def _render_feedback(fb: dict) -> None:
-    if fb["ok"]:
-        st.success("✅ Верно!")
-    else:
-        st.error("❌ Неверно.")
-    if "right_set" in fb:
-        st.markdown("**Правильные строки: " + ", ".join(map(str, fb["right_set"])) + "**")
-        for i, line in enumerate(fb["expl"], 1):
-            st.markdown(f"{i}) {line}")
-    else:
-        st.markdown(fb["expl"])
-    core.next_button(finish)
+def _show_feedback(fb: dict) -> None:
+    core.render_feedback(fb, finish)
 
 
 def render_question() -> None:
-    core.quiz_screen(CFG, _render_ask, _render_feedback, finish)
+    core.quiz_screen(CFG, _render_ask, _show_feedback, finish)
 
 
 # ------------------------------------------------------------------ роутер
